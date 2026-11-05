@@ -1,0 +1,565 @@
+from decimal import Decimal
+import uuid
+from uuid import UUID
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.enums import ChargeStatus, SuspenseStatus, MpesaRequestStatus, PaymentMethod
+from app.core.config import settings
+from app.modules.financial.models import Charge, Payment, SuspensePayment, MpesaStkRequest
+from app.modules.financial.mpesa_client import MpesaClient
+from app.modules.financial.schemas import (
+    ChargeCreate,
+    PaymentCreate, 
+    SuspenseCreate, 
+    SuspenseAllocate, 
+    StkPushCreate, 
+    PaymentCreate, 
+    AutoAllocateCreate, 
+    AutoAllocateResult,
+    PaymentCreate,
+)
+from app.modules.registry.models import Estate, House
+
+
+async def create_charge(
+    db: AsyncSession,
+    data: ChargeCreate,
+    created_by_user_id: UUID,
+) -> Charge:
+    # Validate estate
+    result = await db.execute(select(Estate).where(Estate.id == data.estate_id))
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Estate not found")
+
+    # Validate house belongs to estate
+    result = await db.execute(
+        select(House).where(
+            House.id == data.house_id,
+            House.estate_id == data.estate_id,
+        )
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="House not found in this estate")
+
+    charge = Charge(
+        estate_id=data.estate_id,
+        house_id=data.house_id,
+        amount=data.amount,
+        description=data.description,
+        due_date=data.due_date,
+        status=ChargeStatus.PENDING,
+        created_by_user_id=created_by_user_id,
+    )
+    db.add(charge)
+    await _adjust_house_balance(db, data.house_id, data.amount)
+    await db.commit()
+    await db.refresh(charge)
+    return charge
+
+
+async def list_charges(
+    db: AsyncSession,
+    estate_id: UUID | None = None,
+    house_id: UUID | None = None,
+    status: ChargeStatus | None = None,
+) -> list[Charge]:
+    query = select(Charge).order_by(Charge.created_at.desc())
+    if estate_id:
+        query = query.where(Charge.estate_id == estate_id)
+    if house_id:
+        query = query.where(Charge.house_id == house_id)
+    if status:
+        query = query.where(Charge.status == status)
+    result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def get_charge(db: AsyncSession, charge_id: UUID) -> Charge:
+    result = await db.execute(select(Charge).where(Charge.id == charge_id))
+    charge = result.scalar_one_or_none()
+    if not charge:
+        raise HTTPException(status_code=404, detail="Charge not found")
+    return charge
+
+
+async def cancel_charge(db: AsyncSession, charge_id: UUID) -> Charge:
+    charge = await get_charge(db, charge_id)
+    if charge.status == ChargeStatus.PAID:
+        raise HTTPException(status_code=400, detail="Cannot cancel a paid charge")
+    already_paid = await _paid_total(db, charge.id)
+    remaining = charge.amount - already_paid
+    if remaining > 0:
+        await _adjust_house_balance(db, charge.house_id, -remaining)
+    charge.status = ChargeStatus.CANCELLED
+    await db.commit()
+    db.expire_all()
+    return await get_charge(db, charge_id)
+
+
+async def _paid_total(db: AsyncSession, charge_id: UUID) -> Decimal:
+    result = await db.execute(
+        select(func.coalesce(func.sum(Payment.amount), 0)).where(
+            Payment.charge_id == charge_id
+        )
+    )
+    return result.scalar_one()
+
+
+async def record_payment(
+    db: AsyncSession,
+    data: PaymentCreate,
+    recorded_by_user_id: UUID,
+) -> Payment:
+    charge = await get_charge(db, data.charge_id)
+
+    if charge.status in (ChargeStatus.PAID, ChargeStatus.CANCELLED):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot pay a charge with status {charge.status.value}",
+        )
+
+    already_paid = await _paid_total(db, charge.id)
+    remaining = charge.amount - already_paid
+
+    if data.amount > remaining:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Payment exceeds remaining balance ({remaining})",
+        )
+
+    payment = Payment(
+        estate_id=charge.estate_id,
+        house_id=charge.house_id,
+        charge_id=charge.id,
+        amount=data.amount,
+        method=data.method,
+        reference=data.reference,
+        recorded_by_user_id=recorded_by_user_id,
+    )
+    await _adjust_house_balance(db, charge.house_id, -data.amount)
+    db.add(payment)
+
+    new_total = already_paid + data.amount
+    if new_total >= charge.amount:
+        charge.status = ChargeStatus.PAID
+    else:
+        charge.status = ChargeStatus.PARTIAL
+
+    await db.commit()
+    await db.refresh(payment)
+    return payment
+
+
+async def list_payments(
+    db: AsyncSession,
+    estate_id: UUID | None = None,
+    house_id: UUID | None = None,
+    charge_id: UUID | None = None,
+) -> list[Payment]:
+    query = select(Payment).order_by(Payment.created_at.desc())
+    if estate_id:
+        query = query.where(Payment.estate_id == estate_id)
+    if house_id:
+        query = query.where(Payment.house_id == house_id)
+    if charge_id:
+        query = query.where(Payment.charge_id == charge_id)
+    result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def create_suspense(
+    db: AsyncSession,
+    data: SuspenseCreate,
+    recorded_by_user_id: UUID,
+) -> SuspensePayment:
+    result = await db.execute(select(Estate).where(Estate.id == data.estate_id))
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Estate not found")
+
+    row = SuspensePayment(
+        estate_id=data.estate_id,
+        amount=data.amount,
+        method=data.method,
+        reference=data.reference,
+        note=data.note,
+        status=SuspenseStatus.UNMATCHED,
+        recorded_by_user_id=recorded_by_user_id,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def list_suspense(
+    db: AsyncSession,
+    estate_id: UUID | None = None,
+    status: SuspenseStatus | None = None,
+) -> list[SuspensePayment]:
+    query = select(SuspensePayment).order_by(SuspensePayment.created_at.desc())
+    if estate_id:
+        query = query.where(SuspensePayment.estate_id == estate_id)
+    if status:
+        query = query.where(SuspensePayment.status == status)
+    result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def allocate_suspense(
+    db: AsyncSession,
+    suspense_id: UUID,
+    data: SuspenseAllocate,
+    mapped_by_user_id: UUID,
+) -> SuspensePayment:
+    # 1. Atomic claim — prevents double allocation
+    result = await db.execute(
+        update(SuspensePayment)
+        .where(
+            SuspensePayment.id == suspense_id,
+            SuspensePayment.status == SuspenseStatus.UNMATCHED,
+        )
+        .values(
+            status=SuspenseStatus.MANUALLY_MAPPED,
+            mapped_by_user_id=mapped_by_user_id,
+            mapped_at=datetime.now(timezone.utc),
+        )
+    )
+    if result.rowcount == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Suspense payment not found or already allocated",
+        )
+
+    # 2. Load suspense + charge
+    suspense = (
+        await db.execute(select(SuspensePayment).where(SuspensePayment.id == suspense_id))
+    ).scalar_one()
+
+    charge = await get_charge(db, data.charge_id)
+
+    if charge.estate_id != suspense.estate_id:
+        raise HTTPException(status_code=400, detail="Charge is in a different estate")
+
+    if charge.status in (ChargeStatus.PAID, ChargeStatus.CANCELLED):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot allocate to a charge with status {charge.status.value}",
+        )
+
+    already_paid = await _paid_total(db, charge.id)
+    remaining = charge.amount - already_paid
+
+    if suspense.amount > remaining:
+        # roll back the claim
+        await db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail=f"Suspense amount exceeds remaining balance ({remaining})",
+        )
+
+    # 3. Create real payment + update charge
+    payment = Payment(
+        estate_id=charge.estate_id,
+        house_id=charge.house_id,
+        charge_id=charge.id,
+        amount=suspense.amount,
+        method=suspense.method,
+        reference=suspense.reference,
+        recorded_by_user_id=mapped_by_user_id,
+    )
+    db.add(payment)
+
+    new_total = already_paid + suspense.amount
+    charge.status = (
+        ChargeStatus.PAID if new_total >= charge.amount else ChargeStatus.PARTIAL
+    )
+
+    suspense.mapped_to_house_id = charge.house_id
+    suspense.mapped_to_charge_id = charge.id
+
+    await db.commit()
+    db.expire_all()
+    return (
+        await db.execute(select(SuspensePayment).where(SuspensePayment.id == suspense_id))
+    ).scalar_one()
+
+
+def _normalize_phone(phone: str) -> str:
+    p = phone.strip().replace(" ", "").replace("+", "")
+    if p.startswith("0"):
+        p = "254" + p[1:]
+    if not p.startswith("254") or len(p) != 12:
+        raise HTTPException(status_code=400, detail="Phone must be 2547XXXXXXXX")
+    return p
+
+
+async def initiate_stk(
+    db: AsyncSession,
+    data: StkPushCreate,
+    user_id: UUID,
+) -> MpesaStkRequest:
+    charge = await get_charge(db, data.charge_id)
+    if charge.status in (ChargeStatus.PAID, ChargeStatus.CANCELLED):
+        raise HTTPException(status_code=400, detail="Charge is not payable")
+
+    already = await _paid_total(db, charge.id)
+    remaining = charge.amount - already
+    if remaining <= 0:
+        raise HTTPException(status_code=400, detail="Nothing remaining on charge")
+
+    phone = _normalize_phone(data.phone)
+    amount_str = str(int(remaining))
+
+    client = MpesaClient()
+    try:
+        resp = await client.stk_push(
+            phone=phone,
+            amount=amount_str,
+            account_reference=str(charge.id)[:12],
+            transaction_desc=charge.description[:20],
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"M-Pesa error: {e}")
+
+    row = MpesaStkRequest(
+        estate_id=charge.estate_id,
+        house_id=charge.house_id,
+        charge_id=charge.id,
+        phone=phone,
+        amount=remaining,
+        checkout_request_id=resp.get("CheckoutRequestID"),
+        merchant_request_id=resp.get("MerchantRequestID"),
+        status=MpesaRequestStatus.PENDING,
+        initiated_by_user_id=user_id,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+async def handle_mpesa_callback(db: AsyncSession, payload: dict) -> dict:
+    body = payload.get("Body", {}).get("stkCallback", {})
+    checkout_id = body.get("CheckoutRequestID")
+    result_code = str(body.get("ResultCode", ""))
+    result_desc = body.get("ResultDesc")
+
+    if not checkout_id:
+        return {"ResultCode": 1, "ResultDesc": "Missing CheckoutRequestID"}
+
+    result = await db.execute(
+        select(MpesaStkRequest).where(
+            MpesaStkRequest.checkout_request_id == checkout_id
+        )
+    )
+    req = result.scalar_one_or_none()
+    if not req:
+        return {"ResultCode": 0, "ResultDesc": "Accepted"}
+
+    if req.status == MpesaRequestStatus.SUCCESS:
+        return {"ResultCode": 0, "ResultDesc": "Already processed"}
+
+    req.raw_callback = payload
+    req.result_code = result_code
+    req.result_desc = result_desc
+
+    if result_code == "0":
+        metadata = {
+            i["Name"]: i.get("Value")
+            for i in body.get("CallbackMetadata", {}).get("Item", [])
+        }
+        receipt = metadata.get("MpesaReceiptNumber")
+        req.status = MpesaRequestStatus.SUCCESS
+        req.mpesa_receipt_number = str(receipt) if receipt else None
+
+        await record_payment(
+            db,
+            PaymentCreate(
+                charge_id=req.charge_id,
+                amount=req.amount,
+                method=PaymentMethod.MPESA,
+                reference=req.mpesa_receipt_number,
+            ),
+            recorded_by_user_id=req.initiated_by_user_id,
+        )
+    else:
+        req.status = (
+            MpesaRequestStatus.CANCELLED
+            if result_code == "1032"
+            else MpesaRequestStatus.FAILED
+        )
+        await db.commit()
+
+    return {"ResultCode": 0, "ResultDesc": "Accepted"}
+
+
+async def mock_stk_success(db: AsyncSession, checkout_request_id: str) -> dict:
+    if settings.mpesa_env != "mock":
+        raise HTTPException(
+            status_code=400, detail="Mock only allowed when MPESA_ENV=mock"
+        )
+
+    payload = {
+        "Body": {
+            "stkCallback": {
+                "CheckoutRequestID": checkout_request_id,
+                "ResultCode": 0,
+                "ResultDesc": "The service request is processed successfully.",
+                "CallbackMetadata": {
+                    "Item": [
+                        {"Name": "Amount", "Value": 0},
+                        {
+                            "Name": "MpesaReceiptNumber",
+                            "Value": f"MOCK{uuid.uuid4().hex[:8].upper()}",
+                        },
+                        {"Name": "PhoneNumber", "Value": "254700000000"},
+                    ]
+                },
+            }
+        }
+    }
+    return await handle_mpesa_callback(db, payload)
+
+
+async def list_stk_requests(
+    db: AsyncSession,
+    estate_id: UUID | None = None,
+    charge_id: UUID | None = None,
+) -> list[MpesaStkRequest]:
+    query = select(MpesaStkRequest).order_by(MpesaStkRequest.created_at.desc())
+    if estate_id:
+        query = query.where(MpesaStkRequest.estate_id == estate_id)
+    if charge_id:
+        query = query.where(MpesaStkRequest.charge_id == charge_id)
+    result = await db.execute(query)
+    return list(result.scalars().all())
+
+
+async def _adjust_house_balance(
+    db: AsyncSession,
+    house_id: UUID,
+    delta: Decimal, 
+) -> Decimal:
+    """ ### Locked balance update: SELECT FOR UPDATE, floor at 0."""
+    result = await db.execute(
+        select(House).where(House.id == house_id).with_for_update()
+    )
+    house = result.scalar_one_or_none()
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    new_balance = house.current_balance + delta
+    if new_balance < 0:
+        new_balance = Decimal("0.00")
+    house.current_balance = new_balance
+    return new_balance
+
+
+async def auto_allocate(
+    db: AsyncSession,
+    data: AutoAllocateCreate,
+    recorded_by_user_id: UUID,
+) -> AutoAllocateResult:
+    # Validate house
+    result = await db.execute(select(House).where(House.id == data.house_id))
+    house = result.scalar_one_or_none()
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    # Open charges, oldest first
+    result = await db.execute(
+        select(Charge)
+        .where(
+            Charge.house_id == data.house_id,
+            Charge.status.in_([ChargeStatus.PENDING, ChargeStatus.PARTIAL]),
+        )
+        .order_by(Charge.created_at.asc())
+    )
+    charges = list(result.scalars().all())
+
+    remaining_to_apply = data.amount
+    created_payments: list[Payment] = []
+
+    for charge in charges:
+        if remaining_to_apply <= 0:
+            break
+
+        already_paid = await _paid_total(db, charge.id)
+        remaining_on_charge = charge.amount - already_paid
+        if remaining_on_charge <= 0:
+            continue
+
+        apply = min(remaining_to_apply, remaining_on_charge)
+
+        payment = await record_payment(
+            db,
+            PaymentCreate(
+                charge_id=charge.id,
+                amount=apply,
+                method=data.method,
+                reference=data.reference,
+            ),
+            recorded_by_user_id=recorded_by_user_id,
+        )
+        created_payments.append(payment)
+        remaining_to_apply -= apply
+
+    suspense_row = None
+    if remaining_to_apply > 0:
+        from app.modules.financial.schemas import SuspenseCreate
+
+        suspense_row = await create_suspense(
+            db,
+            SuspenseCreate(
+                estate_id=house.estate_id,
+                amount=remaining_to_apply,
+                method=data.method,
+                reference=data.reference,
+                note="Auto-allocate remainder",
+            ),
+            recorded_by_user_id=recorded_by_user_id,
+        )
+
+    total_applied = data.amount - remaining_to_apply
+    return AutoAllocateResult(
+        payments=created_payments,
+        suspense=suspense_row,
+        total_applied=total_applied,
+        remainder=remaining_to_apply,
+    )
+
+
+async def recompute_house_balance(
+    db: AsyncSession,
+    house_id: UUID,
+) -> Decimal:
+    result = await db.execute(
+        select(House).where(House.id == house_id).with_for_update()
+    )
+    house = result.scalar_one_or_none()
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    result = await db.execute(
+        select(Charge).where(
+            Charge.house_id == house_id,
+            Charge.status.in_([ChargeStatus.PENDING, ChargeStatus.PARTIAL]),
+        )
+    )
+    charges = list(result.scalars().all())
+
+    total = Decimal("0.00")
+    for charge in charges:
+        paid = await _paid_total(db, charge.id)
+        remaining = charge.amount - paid
+        if remaining > 0:
+            total += remaining
+
+    house.current_balance = total
+    await db.commit()
+    await db.refresh(house)
+    return house.current_balance

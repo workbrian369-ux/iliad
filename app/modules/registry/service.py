@@ -1,0 +1,158 @@
+from uuid import UUID
+
+from datetime import datetime, timezone
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.registry.models import Estate, House, HouseMembership, User
+from app.modules.registry.schemas import (
+    EstateCreate,
+    HouseCreate,
+    HouseMembershipCreate,
+)
+
+
+async def create_estate(db: AsyncSession, estate_in: EstateCreate) -> Estate:
+    # Check slug uniqueness
+    result = await db.execute(select(Estate).where(Estate.slug == estate_in.slug))
+    if result.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Estate slug already exists")
+
+    estate = Estate(
+        name=estate_in.name,
+        slug=estate_in.slug,
+        paybill_shortcode=estate_in.paybill_shortcode,
+    )
+    db.add(estate)
+    await db.commit()
+    await db.refresh(estate)
+    return estate
+
+
+async def list_estates(db: AsyncSession) -> list[Estate]:
+    result = await db.execute(select(Estate).order_by(Estate.created_at.desc()))
+    return list(result.scalars().all())
+
+
+async def get_estate(db: AsyncSession, estate_id: UUID) -> Estate:
+    result = await db.execute(select(Estate).where(Estate.id == estate_id))
+    estate = result.scalar_one_or_none()
+    if not estate:
+        raise HTTPException(status_code=404, detail="Estate not found")
+    return estate
+
+
+async def create_house(db: AsyncSession, house_in: HouseCreate) -> House:
+    # Ensure estate exists
+    await get_estate(db, house_in.estate_id)
+
+    # Check unique house_number per estate
+    result = await db.execute(
+        select(House).where(
+            House.estate_id == house_in.estate_id,
+            House.house_number == house_in.house_number,
+        )
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=400,
+            detail="House number already exists in this estate",
+        )
+
+    house = House(
+        estate_id=house_in.estate_id,
+        house_number=house_in.house_number,
+        status=house_in.status,
+    )
+    db.add(house)
+    await db.commit()
+    await db.refresh(house)
+    return house
+
+
+async def list_houses_by_estate(db: AsyncSession, estate_id: UUID) -> list[House]:
+    await get_estate(db, estate_id)
+    result = await db.execute(
+        select(House).where(House.estate_id == estate_id).order_by(House.house_number)
+    )
+    return list(result.scalars().all())
+
+
+async def create_membership(
+        db: AsyncSession, membership_in: HouseMembershipCreate
+) -> HouseMembership:
+    # Ensure house exist
+    result = await db.execute(select(House).where(House.id == membership_in.house_id))
+    house = result.scalar_one_or_none()
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    # Ensure user exist
+    result = await db.execute(select(User).where(User.id == membership_in.user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Enforce single primary resident rule
+    if membership_in.is_primary:
+        result = await db.execute(
+            select(HouseMembership).where(
+                HouseMembership.house_id == membership_in.house_id,
+                HouseMembership.is_primary == True,
+                HouseMembership.moved_out_at.is_(None)
+            )
+        )
+        if result.scalar_one_or_none():
+            raise HTTPException(
+                status_code=400,
+                detail="This house already has a primary resident",
+            )
+
+    membership = HouseMembership(
+        house_id=membership_in.house_id,
+        user_id=membership_in.user_id,
+        is_primary=membership_in.is_primary,
+        can_report=membership_in.can_report,
+        can_pay=membership_in.can_pay,
+    )
+    db.add(membership)
+    await db.commit()
+    await db.refresh(membership)
+    return membership
+
+
+async def list_memberships_by_house(
+        db: AsyncSession, house_id: UUID
+) -> list[HouseMembership]:
+    result = await db.execute(
+        select(HouseMembership)
+        .where(
+            HouseMembership.house_id == house_id,
+            HouseMembership.moved_out_at.is_(None)
+        )
+        .order_by(HouseMembership.moved_in_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def move_out_membership(
+        db: AsyncSession, membership_id: UUID
+) -> HouseMembership:
+    result = await db.execute(
+        select(HouseMembership).where(HouseMembership.id == membership_id)
+    )
+    membership = result.scalar_one_or_none()
+    if not membership:
+        raise HTTPException(status_code=404, detail="Membership not found")
+
+    if membership.moved_out_at is not None:
+        raise HTTPException(status_code=400, detail="Membership already moved out")
+
+    membership.moved_out_at = datetime.utcnow(timezone.utc)
+    membership.is_primary = False # Primary status is removed on move-out
+    
+    await db.commit()
+    await db.refresh(membership)
+    return membership

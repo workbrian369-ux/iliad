@@ -1,0 +1,23 @@
+﻿# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+# Env & secrets
+.env
+.env.*
+!.env.example
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+# Alembic optional local

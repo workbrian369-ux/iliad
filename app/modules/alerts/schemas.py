@@ -1,0 +1,27 @@
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+from app.core.enums import AlertType, AlertStatus
+
+
+class AlertRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    incident_id: UUID | None = None
+    target_user_id: UUID | None = None
+    alert_type: AlertType
+    status: AlertStatus
+    title: str
+    message: str | None = None
+    is_emergency: bool
+    created_at: datetime
+    acknowledged_at: datetime | None = None
+    escalated_at: datetime | None = None
+
+
+class AlertAcknowledge(BaseModel):
+    pass  # no body needed; just the action

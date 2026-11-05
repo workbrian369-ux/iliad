@@ -1,0 +1,100 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.deps import get_current_user, require_admin
+from app.modules.registry import service
+from app.modules.registry.models import User
+from app.modules.registry.schemas import (
+    EstateCreate,
+    EstateRead,
+    HouseCreate,
+    HouseRead,
+    HouseMembershipCreate,
+    HouseMembershipRead,
+)
+
+router = APIRouter(prefix="/registry", tags=["registry"])
+
+
+@router.post("/estates", response_model=EstateRead, status_code=status.HTTP_201_CREATED)
+async def create_estate(
+    estate_in: EstateCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_estate(db, estate_in)
+
+
+@router.get("/estates", response_model=list[EstateRead])
+async def list_estates(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.list_estates(db)
+
+
+@router.get("/estates/{estate_id}", response_model=EstateRead)
+async def get_estate(
+    estate_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.get_estate(db, estate_id)
+
+
+@router.post("/houses", response_model=HouseRead, status_code=status.HTTP_201_CREATED)
+async def create_house(
+    house_in: HouseCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_house(db, house_in)
+
+
+@router.get("/estates/{estate_id}/houses", response_model=list[HouseRead])
+async def list_houses(
+    estate_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.list_houses_by_estate(db, estate_id)
+
+
+@router.post(
+    "/memberships",
+    response_model=HouseMembershipRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_membership(
+    membership_in: HouseMembershipCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_membership(db, membership_in)
+
+
+@router.get(
+    "/houses/{house_id}/memberships",
+    response_model=list[HouseMembershipRead]
+)
+async def list_memberships(
+    house_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.list_memberships_by_house(db, house_id)
+
+
+@router.post(
+    "/memberships/{membership_id}/move-out",
+    response_model=HouseMembershipRead,
+)
+async def move_out(
+    membership_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.move_out_membership(db, membership_id)
