@@ -71,6 +71,7 @@ class HouseRead(HouseBase):
     
     id: UUID
     estate_id: UUID
+    zone_id: UUID | None = None
     current_balance: Decimal
     created_at: datetime
 
@@ -97,3 +98,26 @@ class HouseMembershipRead(HouseMembershipBase):
     user_id: UUID
     moved_in_at: datetime
     moved_out_at: datetime | None = None
+
+
+#------ Zone -----
+class ZoneBase(BaseModel):
+    name: str
+    code: str | None = None
+
+
+class ZoneCreate(ZoneBase):
+    pass
+
+
+class ZoneRead(ZoneBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    is_active: bool
+    created_at: datetime
+
+
+class HouseZoneAssign(BaseModel):
+    zone_id: UUID

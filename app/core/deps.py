@@ -13,10 +13,9 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
 
 async def get_current_user(
-    creds: HTTPAuthorizationCredentials = Depends(oauth2_scheme),
+    token: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    token = creds.credentials
     payload = decode_access_token(token)
     if not payload:
         raise HTTPException(
@@ -29,7 +28,7 @@ async def get_current_user(
     if not sub:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
+            detail="Token subject missing",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

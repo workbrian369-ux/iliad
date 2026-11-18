@@ -6,11 +6,13 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.registry.models import Estate, House, HouseMembership, User
+from app.modules.registry.models import Estate, House, HouseMembership, User, Zone
 from app.modules.registry.schemas import (
     EstateCreate,
     HouseCreate,
     HouseMembershipCreate,
+    ZoneCreate,
+    HouseZoneAssign,
 )
 
 
@@ -156,3 +158,62 @@ async def move_out_membership(
     await db.commit()
     await db.refresh(membership)
     return membership
+
+
+async def create_zone(db: AsyncSession, estate_id: UUID, zone_in: ZoneCreate) -> Zone:
+    await get_estate(db, estate_id)
+
+    # Unique name within estate
+    result = await db.execute(
+        select(Zone).where(Zone.estate_id == estate_id, Zone.name == zone_in.name)
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Zone '{zone_in.name}' already exists in this estate",
+        )
+
+    zone = Zone(
+        estate_id=estate_id,
+        name=zone_in.name,
+        code=zone_in.code,
+    )
+    db.add(zone)
+    await db.commit()
+    await db.refresh(zone)
+    return zone
+
+
+async def list_zones_by_estate(db: AsyncSession, estate_id: UUID) -> list[Zone]:
+    await get_estate(db, estate_id)
+    result = await db.execute(
+        select(Zone).where(Zone.estate_id == estate_id).order_by(Zone.name)
+    )
+    return list(result.scalars().all())
+
+
+async def assign_house_to_zone(
+        db: AsyncSession, house_id: UUID, zone_id: UUID
+) -> House:
+    result = await db.execute(select(House).where(House.id == house_id))
+    house = result.scalar_one_or_none()
+    if not house:
+        raise HTTPException(status_code=404, detail="House not found")
+
+    # Ensure zone exists
+    result = await db.execute(select(Zone).where(Zone.id == zone_id))
+    zone = result.scalar_one_or_none()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Zone not found")
+
+    # Ensure both belong to the same estate
+    if house.estate_id != zone.estate_id:
+        raise HTTPException(
+            status_code=400,
+            detail="House and Zone must belong to the same estate",
+        )
+
+    house.zone_id = zone_id
+    await db.commit()
+    await db.refresh(house)
+    return house

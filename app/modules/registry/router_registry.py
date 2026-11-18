@@ -14,6 +14,9 @@ from app.modules.registry.schemas import (
     HouseRead,
     HouseMembershipCreate,
     HouseMembershipRead,
+    ZoneCreate,
+    ZoneRead,
+    HouseZoneAssign,
 )
 
 router = APIRouter(prefix="/registry", tags=["registry"])
@@ -98,3 +101,43 @@ async def move_out(
     current_user: User = Depends(require_admin),
 ):
     return await service.move_out_membership(db, membership_id)
+
+
+@router.post(
+    "/estates/{estate_id}/zones",
+    response_model=ZoneRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_zone(
+    estate_id: UUID,
+    zone_in: ZoneCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_zone(db, estate_id, zone_in)
+
+
+@router.get(
+    "/estates/{estate_id}/zones",
+    response_model=list[ZoneRead],
+)
+async def list_zones(
+    estate_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.list_zones_by_estate(db, estate_id)
+
+
+@router.post(
+    "/house/{house_id}/zone",
+    response_model=HouseRead,
+)
+async def assign_house_to_zone(
+    house_id: UUID,
+    body: HouseZoneAssign,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.assign_house_to_zone(db, house_id, body.zone_id)
+

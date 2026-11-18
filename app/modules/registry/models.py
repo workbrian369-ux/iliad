@@ -25,6 +25,7 @@ class Estate(Base):
 
     users: Mapped[list["User"]] = relationship(back_populates="estate")
     houses: Mapped[list["House"]] = relationship(back_populates="estate")
+    zones: Mapped[list["Zone"]] = relationship(back_populates="estate", cascade="all, delete-orphan")
 
 
 class User(Base):
@@ -47,6 +48,7 @@ class User(Base):
 
     estate: Mapped["Estate | None"] = relationship(back_populates="users")
     memberships: Mapped[list["HouseMembership"]] = relationship(back_populates="user")
+    zone_memberships: Mapped[list["ZoneMembership"]] = relationship(back_populates="user")
     sessions: Mapped[list["Session"]] = relationship(back_populates="user")
 
 
@@ -71,6 +73,9 @@ class House(Base):
     estate_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("estates.id"), nullable=False, index=True
     )
+    zone_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("zones.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     house_number: Mapped[str] = mapped_column(String(50), nullable=False)
     status: Mapped[HouseStatus] = mapped_column(default=HouseStatus.OCCUPIED)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
@@ -79,6 +84,7 @@ class House(Base):
     )
 
     estate: Mapped["Estate"] = relationship(back_populates="houses")
+    zone: Mapped["Zone | None"] = relationship(back_populates="houses")
     memberships: Mapped[list["HouseMembership"]] = relationship(back_populates="house")
     vehicles: Mapped[list["Vehicle"]] = relationship(back_populates="house")
     current_balance: Mapped[Decimal] = mapped_column(
@@ -120,3 +126,49 @@ class Vehicle(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
     house: Mapped["House"] = relationship(back_populates="vehicles")
+
+
+class Zone(Base):
+    __tablename__ = "zones"
+    __table_args__ = (UniqueConstraint("estate_id", "name", name="uq_zone_estate_name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    estate_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("estates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    estate: Mapped["Estate"] = relationship(back_populates="zones")
+    houses: Mapped[list["House"]] = relationship(back_populates="zone")
+    memberships: Mapped[list["ZoneMembership"]] = relationship(
+        back_populates="zone", cascade="all, delete-orphan"
+    )
+
+
+class ZoneMembership(Base):
+    __tablename__ = "zone_memberships"
+    __table_args__ = (
+        UniqueConstraint("zone_id", "user_id", "role", name="uq_zone_membership_zone_user_role"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    zone_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("zones.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(50), nullable=False)   # e.g "zone_treasurer"
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    zone: Mapped["Zone"] = relationship(back_populates="memberships")
+    user: Mapped["User"] = relationship(back_populates="zone_memberships")
