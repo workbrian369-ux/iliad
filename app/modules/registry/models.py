@@ -22,6 +22,9 @@ class Estate(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
     )
+    baselines: Mapped[list["EstateBaseline"]] = relationship(
+        back_populates="estate", cascade="all, delete-orphan"
+    )
 
     users: Mapped[list["User"]] = relationship(back_populates="estate")
     houses: Mapped[list["House"]] = relationship(back_populates="estate")
@@ -172,3 +175,26 @@ class ZoneMembership(Base):
 
     zone: Mapped["Zone"] = relationship(back_populates="memberships")
     user: Mapped["User"] = relationship(back_populates="zone_memberships")
+
+
+
+class EstateBaseline(Base):
+    __tablename__ = "estate_baselines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    estate_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("estates.id", ondelete="CASCADE"),nullable=False, index=True
+    )
+    baseline_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    denominator_count: Mapped[int] = mapped_column(nullable=False)
+    period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+    frozen_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+    estate: Mapped["Estate"] = relationship(back_populates="baselines")

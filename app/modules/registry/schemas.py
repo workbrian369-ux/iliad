@@ -121,3 +121,29 @@ class ZoneRead(ZoneBase):
 
 class HouseZoneAssign(BaseModel):
     zone_id: UUID
+
+
+# ------- Estate Baseline -----
+class EstateBaselineCreate(BaseModel):
+    baseline_amount: Decimal
+    denominator_count: int
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    note: str | None = None
+
+
+
+class EstateBaselineRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    baseline_amount: Decimal
+    denominator_count: int
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    note: str | None = None
+    is_active: bool
+    frozen_at: datetime
+    frozen_by: UUID | None = None
+    created_at: datetime

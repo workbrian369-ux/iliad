@@ -6,14 +6,17 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.registry.models import Estate, House, HouseMembership, User, Zone
+from app.modules.registry.models import Estate, House, HouseMembership, User, Zone, EstateBaseline
 from app.modules.registry.schemas import (
     EstateCreate,
     HouseCreate,
     HouseMembershipCreate,
     ZoneCreate,
     HouseZoneAssign,
+    EstateBaselineCreate,
+    EstateBaselineRead,
 )
+from decimal import Decimal
 
 
 async def create_estate(db: AsyncSession, estate_in: EstateCreate) -> Estate:
@@ -217,3 +220,57 @@ async def assign_house_to_zone(
     await db.commit()
     await db.refresh(house)
     return house
+
+
+async def freeze_baseline(
+        db: AsyncSession, 
+        estate_id: UUID, 
+        data: EstateBaselineCreate,
+        frozen_by: UUID | None = None
+) -> EstateBaseline:
+    await get_estate(db, estate_id)
+
+    # reject if an active baseline already exists
+    result = await db.execute(
+        select(EstateBaseline).where(
+            EstateBaseline.estate_id == estate_id,
+            EstateBaseline.is_active == True
+        )
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An active baseline already exists for this estate. Deactivate first if you need to re-freeze.",
+        )
+
+    baseline = EstateBaseline(
+        estate_id=estate_id,
+        baseline_amount=data.baseline_amount,
+        denominator_count=data.denominator_count,
+        period_start=data.period_start,
+        period_end=data.period_end,
+        note=data.note,
+        frozen_by=frozen_by,
+    )
+    db.add(baseline)
+    await db.commit()
+    await db.refresh(baseline)
+    return baseline
+
+
+async def get_active_baseline(db: AsyncSession, estate_id: UUID) -> EstateBaseline:
+    await get_estate(db, estate_id)
+
+    result = await db.execute(
+        select(EstateBaseline).where(
+            EstateBaseline.estate_id == estate_id,
+            EstateBaseline.is_active == True
+        )
+    )
+    baseline = result.scalar_one_or_none()
+    if not baseline:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, 
+            detail="No active baseline found for this estate"
+        )
+    return baseline

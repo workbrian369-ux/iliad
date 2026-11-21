@@ -17,6 +17,8 @@ from app.modules.registry.schemas import (
     ZoneCreate,
     ZoneRead,
     HouseZoneAssign,
+    EstateBaselineCreate,
+    EstateBaselineRead,
 )
 
 router = APIRouter(prefix="/registry", tags=["registry"])
@@ -141,3 +143,31 @@ async def assign_house_to_zone(
 ):
     return await service.assign_house_to_zone(db, house_id, body.zone_id)
 
+
+
+@router.post(
+    "/estates/{estate_id}/baselines",
+    response_model=EstateBaselineRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def freeze_baseline(
+    estate_id: UUID,
+    data: EstateBaselineCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.freeze_baseline(
+        db, estate_id, data, frozen_by=current_user.id
+    )
+
+
+@router.get(
+    "/estates/{estate_id}/baselines/active",
+    response_model=EstateBaselineRead,
+)
+async def get_active_baseline(
+    estate_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.get_active_baseline(db, estate_id)
