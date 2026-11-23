@@ -1,15 +1,15 @@
 from decimal import Decimal
 import uuid
 from uuid import UUID
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import ChargeStatus, SuspenseStatus, MpesaRequestStatus, PaymentMethod
+from app.core.enums import ChargeStatus, SuspenseStatus, MpesaRequestStatus, PaymentMethod, HouseStatus
 from app.core.config import settings
-from app.modules.financial.models import Charge, Payment, SuspensePayment, MpesaStkRequest
+from app.modules.financial.models import Charge, Payment, SuspensePayment, MpesaStkRequest, ReminderLog
 from app.modules.financial.mpesa_client import MpesaClient
 from app.modules.financial.schemas import (
     ChargeCreate,
@@ -21,8 +21,12 @@ from app.modules.financial.schemas import (
     AutoAllocateCreate, 
     AutoAllocateResult,
     PaymentCreate,
+    ReminderLogRead,
+    ReminderRunRequest,
+    ReminderRunResult,
+    StkPushCreate,
 )
-from app.modules.registry.models import Estate, House
+from app.modules.registry.models import Estate, House, HouseMembership, User
 
 
 async def create_charge(
@@ -44,11 +48,16 @@ async def create_charge(
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="House not found in this estate")
+    # Calculate KRA remitance split (art. 4.1 - KES 50)
+    kra = min(Decimal("50.00"), data.amount)
+    local = data.amount - kra
 
     charge = Charge(
         estate_id=data.estate_id,
         house_id=data.house_id,
         amount=data.amount,
+        kra_amount=kra,
+        local_amount=local,
         description=data.description,
         due_date=data.due_date,
         status=ChargeStatus.PENDING,
@@ -563,3 +572,159 @@ async def recompute_house_balance(
     await db.commit()
     await db.refresh(house)
     return house.current_balance
+
+
+async def _resolve_recipient(
+    db: AsyncSession, house_id: UUID
+) -> tuple[User | None, str | None]:
+    """Return (user, phone) for the best payable resident on the house."""
+    result = await db.execute(
+        select(HouseMembership, User)
+        .join(User, User.id == HouseMembership.user_id)
+        .where(
+            HouseMembership.house_id == house_id,
+            HouseMembership.moved_out_at.is_(None),
+            HouseMembership.can_pay == True,
+        )
+        .order_by(HouseMembership.is_primary.desc())
+    )
+    row = result.first()
+    if not row:
+        return None, None
+    membership, user = row
+    return user, user.phone
+
+
+async def run_arrears_reminders(
+    db: AsyncSession,
+    estate_id: UUID,
+    zone_id: UUID | None = None,
+) -> ReminderRunResult:
+    # Validate estate
+    result = await db.execute(select(Estate).where(Estate.id == estate_id))
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Estate not found")
+
+    # Houses in estate (optionally filtered by zone)
+    house_q = select(House).where(House.estate_id == estate_id)
+    if zone_id:
+        house_q = house_q.where(House.zone_id == zone_id)
+    houses = (await db.execute(house_q)).scalars().all()
+
+    sent = skipped_vacant = skipped_no_recipient = skipped_no_arrears = 0
+    logs: list[ReminderLog] = []
+
+    for house in houses:
+        if house.status == HouseStatus.VACANT:
+            log = ReminderLog(
+                estate_id=estate_id,
+                house_id=house.id,
+                status="skipped_vacant",
+                channel="mock",
+            )
+            db.add(log)
+            logs.append(log)
+            skipped_vacant += 1
+            continue
+
+        # Open charges
+        charge_result = await db.execute(
+            select(Charge).where(
+                Charge.house_id == house.id,
+                Charge.status.in_([ChargeStatus.PENDING, ChargeStatus.PARTIAL]),
+            )
+        )
+        open_charges = charge_result.scalars().all()
+        if not open_charges:
+            skipped_no_arrears += 1
+            continue
+
+        user, phone = await _resolve_recipient(db, house.id)
+        if not user or not phone:
+            log = ReminderLog(
+                estate_id=estate_id,
+                house_id=house.id,
+                status="skipped_no_recipient",
+                channel="mock",
+            )
+            db.add(log)
+            logs.append(log)
+            skipped_no_recipient += 1
+            continue
+
+        charge_ids_str = ",".join(str(c.id) for c in open_charges)
+        total_owed = sum((c.amount for c in open_charges), Decimal("0"))
+        preview = (
+            f"Reminder: House {house.house_number} has outstanding levy "
+            f"KES {total_owed}. Reply or use the link to pay via M-Pesa."
+        )
+
+        log = ReminderLog(
+            estate_id=estate_id,
+            house_id=house.id,
+            charge_ids=charge_ids_str,
+            recipient_user_id=user.id,
+            recipient_phone=phone,
+            status="sent",
+            channel="mock",
+            message_preview=preview,
+        )
+        db.add(log)
+        logs.append(log)
+        sent += 1
+
+    await db.commit()
+    for log in logs:
+        await db.refresh(log)
+
+    return ReminderRunResult(
+        total_houses_checked=len(houses),
+        sent=sent,
+        skipped_vacant=skipped_vacant,
+        skipped_no_recipient=skipped_no_recipient,
+        skipped_no_arrears=skipped_no_arrears,
+        logs=[ReminderLogRead.model_validate(l) for l in logs],
+    )
+
+
+async def resend_stk_for_charge(
+    db: AsyncSession,
+    charge_id: UUID,
+    user_id: UUID,
+    phone: str | None = None,
+) -> MpesaStkRequest:
+    # Lock the charge
+    result = await db.execute(
+        select(Charge).where(Charge.id == charge_id).with_for_update()
+    )
+    charge = result.scalar_one_or_none()
+    if not charge:
+        raise HTTPException(status_code=404, detail="Charge not found")
+
+    if charge.status in (ChargeStatus.PAID, ChargeStatus.CANCELLED):
+        raise HTTPException(status_code=400, detail="Charge is not payable")
+
+    # 90-second cooldown
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=90)
+    recent = await db.execute(
+        select(MpesaStkRequest).where(
+            MpesaStkRequest.charge_id == charge_id,
+            MpesaStkRequest.created_at >= cutoff,
+            MpesaStkRequest.status == MpesaRequestStatus.PENDING,
+        )
+    )
+    if recent.scalar_one_or_none():
+        raise HTTPException(
+            status_code=409,
+            detail="An STK push for this charge is already in flight (try again in 90 seconds)",
+        )
+
+    # Resolve phone if not supplied
+    if not phone:
+        user, resolved_phone = await _resolve_recipient(db, charge.house_id)
+        if not resolved_phone:
+            raise HTTPException(status_code=400, detail="No payable resident phone found")
+        phone = resolved_phone
+
+    data = StkPushCreate(charge_id=charge_id, phone=phone)
+    return await initiate_stk(db, data, user_id)

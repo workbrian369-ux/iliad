@@ -124,3 +124,47 @@ class AutoAllocateResult(BaseModel):
 class HouseBalanceRead(BaseModel):
     house_id: UUID
     current_balance: Decimal
+
+
+class ChargeRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    house_id: UUID
+    amount: Decimal
+    kra_amount: Decimal
+    local_amount: Decimal
+    description: str
+    due_date: date | None = None
+    status: ChargeStatus
+    created_by_user_id: UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReminderRunRequest(BaseModel):
+    zone_id: UUID | None = None # optional filter for A/B STYLE runs
+
+
+class ReminderLogRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    house_id: UUID
+    charge_ids: str | None = None
+    recipient_user_id: UUID | None = None
+    recipient_phone: str | None = None
+    status: str
+    channel: str
+    message_preview: str | None = None
+    created_at: datetime
+
+
+class ReminderRunResult(BaseModel):
+    total_houses_checked: int
+    sent: int
+    skipped_vacant: int
+    skipped_no_arrears: int
+    logs: list[ReminderLogRead]

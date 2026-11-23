@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
 from app.core.enums import ChargeStatus, SuspenseStatus
-from app.modules.financial import service
+from app.modules.financial import service 
 from app.modules.financial.schemas import (
     ChargeCreate,
     ChargeRead,
@@ -19,6 +19,8 @@ from app.modules.financial.schemas import (
     MpesaStkRequestRead,
     AutoAllocateCreate,
     AutoAllocateResult,
+    ReminderRunRequest,
+    ReminderRunResult,
 )
 from app.modules.registry.models import User
 
@@ -185,3 +187,33 @@ async def recompute_house_balance(
 ):
     balance = await service.recompute_house_balance(db, house_id)
     return {"house_id": house_id, "current_balance": balance}
+
+
+@router.post(
+    "/estates/{estate_id}/reminders/run",
+    response_model=ReminderRunResult,
+)
+async def run_reminders(
+    estate_id: UUID,
+    body: ReminderRunRequest = ReminderRunRequest(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.run_arrears_reminders(
+        db, estate_id, zone_id=body.zone_id
+    )
+
+
+@router.post(
+    "/charges/{charge_id}/resend-stk",
+    response_model=MpesaStkRequestRead,
+)
+async def resend_stk(
+    charge_id: UUID,
+    phone: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.resend_stk_for_charge(
+        db, charge_id, current_user.id, phone=phone
+    )

@@ -38,6 +38,12 @@ class Charge(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
     )
+    kra_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal(0.00)
+    )
+    local_amount: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal(0.00)
+    )
 
 
 class Payment(Base):
@@ -163,4 +169,29 @@ class MpesaStkRequest(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+
+class ReminderLog(Base):
+    __tablename__ = "reminder_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    estate_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("estates.id"), nullable=False, index=True
+    )
+    house_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("houses.id"), nullable=False, index=True
+    )
+    charge_ids: Mapped[str | None] = mapped_column(Text, nullable=True)  # Comma-separated UUIDS
+    recipient_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    recipient_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False) 
+    channel: Mapped[str] = mapped_column(String(20), nullable=False, default="mock")
+    message_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=datetime.utcnow
     )
