@@ -25,8 +25,10 @@ from app.modules.financial.schemas import (
     ReminderRunRequest,
     ReminderRunResult,
     StkPushCreate,
+    FeeCalculationRequest,
+    FeeCalculationResult,
 )
-from app.modules.registry.models import Estate, House, HouseMembership, User
+from app.modules.registry.models import Estate, House, HouseMembership, User, EstateBaseline
 
 
 async def create_charge(
@@ -728,3 +730,48 @@ async def resend_stk_for_charge(
 
     data = StkPushCreate(charge_id=charge_id, phone=phone)
     return await initiate_stk(db, data, user_id)
+
+
+async def calculate_fee_against_baseline(
+    db: AsyncSession,
+    estate_id: UUID,
+    collection_amount: Decimal,
+) -> FeeCalculationResult:
+    # Get active baseline (reuse the function from registry if imported, or query directly)
+    result = await db.execute(
+        select(EstateBaseline).where(
+            EstateBaseline.estate_id == estate_id,
+            EstateBaseline.is_active == True,
+        )
+    )
+    baseline = result.scalar_one_or_none()
+    if not baseline:
+        raise HTTPException(
+            status_code=404,
+            detail="No active baseline found for this estate. Freeze a baseline first.",
+        )
+
+    # Provisional pilot parameters
+    SHARE_RATE = Decimal("0.15")   # 15% of uplift
+    FLOOR = Decimal("0.00")
+    CEILING = None                 # no ceiling for now
+
+    uplift = max(Decimal("0.00"), collection_amount - baseline.baseline_amount)
+    raw_fee = (uplift * SHARE_RATE).quantize(Decimal("0.01"))
+    fee = max(FLOOR, raw_fee)
+    if CEILING is not None:
+        fee = min(fee, CEILING)
+
+    return FeeCalculationResult(
+        estate_id=estate_id,
+        baseline_id=baseline.id,
+        baseline_amount=baseline.baseline_amount,
+        denominator_count=baseline.denominator_count,
+        collection_amount=collection_amount,
+        uplift=uplift,
+        share_rate=SHARE_RATE,
+        calculated_fee=fee,
+        floor_applied=FLOOR,
+        ceiling_applied=CEILING,
+        note=baseline.note,
+    )

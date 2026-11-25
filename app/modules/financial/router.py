@@ -21,6 +21,8 @@ from app.modules.financial.schemas import (
     AutoAllocateResult,
     ReminderRunRequest,
     ReminderRunResult,
+    FeeCalculationRequest,
+    FeeCalculationResult,
 )
 from app.modules.registry.models import User
 
@@ -216,4 +218,19 @@ async def resend_stk(
 ):
     return await service.resend_stk_for_charge(
         db, charge_id, current_user.id, phone=phone
+    )
+
+
+@router.post(
+    "/estates/{estate_id}/fee-calculation",
+    response_model=FeeCalculationResult,
+)
+async def calculate_fee(
+    estate_id: UUID,
+    body: FeeCalculationRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.calculate_fee_against_baseline(
+        db, estate_id, body.collection_amount
     )

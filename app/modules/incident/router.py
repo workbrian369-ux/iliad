@@ -12,7 +12,8 @@ from app.modules.incident.schemas import(
     IncidentCreate,
     IncidentRead,
     IncidentStatusUpdate,
-    IncidentClose
+    IncidentClose,
+    Layer2Packet,
 )
 from app.modules.registry.models import User
 
@@ -103,4 +104,33 @@ async def close_incident_endpoint(
         incident_id,
         follow_up_notes=data.follow_up_notes,
         ob_number=data.ob_number,
+    )
+
+
+@router.get(
+    "/incidents/{incident_id}/layer2-packet",
+    response_model=Layer2Packet,
+)
+async def get_layer2_packet(
+    incident_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    incident = await service.get_layer2_packet(db, incident_id)
+    return Layer2Packet(
+        incident_id=incident.id,
+        title=incident.title,
+        category=incident.category,
+        priority=incident.priority,
+        status=incident.status,
+        is_emergency=incident.is_emergency,
+        description=incident.description,
+        location_notes=incident.location_notes,
+        reported_by_id=incident.reported_by_id,
+        assigned_to_id=incident.assigned_to_id,
+        created_at=incident.created_at,
+        resolved_at=incident.resolved_at,
+        closed_at=incident.closed_at,
+        follow_up_notes=incident.follow_up_notes,
+        ob_number=incident.ob_number,
     )

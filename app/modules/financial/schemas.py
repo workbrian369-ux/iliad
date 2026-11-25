@@ -168,3 +168,21 @@ class ReminderRunResult(BaseModel):
     skipped_vacant: int
     skipped_no_arrears: int
     logs: list[ReminderLogRead]
+
+
+class FeeCalculationRequest(BaseModel):
+    collection_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class FeeCalculationResult(BaseModel):
+    estate_id: UUID
+    baseline_id: UUID
+    baseline_amount: Decimal
+    denominator_count: int
+    collection_amount: Decimal
+    uplift: Decimal
+    share_rate: Decimal
+    calculated_fee: Decimal
+    floor_applied: Decimal
+    ceiling_applied: Decimal | None = None
+    note: str | None = None

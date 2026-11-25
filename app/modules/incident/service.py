@@ -111,6 +111,12 @@ async def update_incident_status(
 ) -> Incident:
     incident = await get_incident(db, incident_id)
 
+    if incident.closed_at is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Incident is closed. Outcome fields are immutable."
+        )
+
     incident.status = new_status
     if new_status in (IncidentStatus.RESOLVED, IncidentStatus.CLOSED):
         incident.resolved_at = datetime.now(timezone.utc)
@@ -169,4 +175,12 @@ async def close_incident(
 
     await db.commit()
     await db.refresh(incident)
+    return incident
+
+
+async def get_layer2_packet(
+    db: AsyncSession,
+    incident_id: UUID,
+) -> Incident:
+    incident = await get_incident(db, incident_id)
     return incident
