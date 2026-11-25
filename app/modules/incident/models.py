@@ -50,3 +50,8 @@ class Incident(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+    closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    follow_up_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ob_number: Mapped[str | None] = mapped_column(String(50), nullable=True)

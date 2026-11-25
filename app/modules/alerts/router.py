@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
 from app.core.enums import AlertStatus
 from app.modules.alerts import service
-from app.modules.alerts.schemas import AlertRead
+from app.modules.alerts.schemas import AlertRead, GuardShiftCheckIn, GuardShiftRead
 from app.modules.registry.models import User
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
@@ -49,3 +49,38 @@ async def escalate_alert(
 ):
     # ### A: admin can escalatean unacknowledge alert
     return await service.escalate_alert(db, alert_id)
+
+
+@router.post("/shifts/check-in", response_model=GuardShiftRead, status_code=201)
+async def check_in(
+    data: GuardShiftCheckIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.check_in_guard(db, data.estate_id, current_user.id)
+
+
+@router.post("/shifts/check-out", response_model=GuardShiftRead)
+async def check_out(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.check_out_guard(db, current_user.id)
+
+
+@router.get("/shifts/active", response_model=list[GuardShiftRead])
+async def active_shifts(
+    estate_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.list_active_shifts(db, estate_id)
+
+
+@router.post("/{alert_id}/tag-false-alarm", response_model=AlertRead)
+async def tag_false_alarm(
+    alert_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.tag_false_alarm(db, alert_id, current_user.id)

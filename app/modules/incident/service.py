@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import IncidentStatus, IncidentPriority
 from app.modules.incident.models import Incident
-from app.modules.incident.schemas import IncidentCreate
+from app.modules.incident.schemas import IncidentCreate, IncidentClose
 from app.modules.registry.models import Estate, House, User
 from app.modules.alerts.service import create_alert_for_incident
 
@@ -146,3 +146,27 @@ async def assign_incident(
     print("DEBUG assigned_to_id =", incident.assigned_to_id)
     return incident
 
+async def close_incident(
+        db: AsyncSession,
+        incident_id: UUID,
+        follow_up_notes: str | None = None,
+        ob_number: str | None = None,
+) -> Incident:
+    incident = await get_incident(db, incident_id)
+
+    if incident.closed_at is not None:
+        raise HTTPException(status_code=400, detail="Incident is already closed")
+
+    now = datetime.now(timezone.utc)
+    incident.closed_at = now
+    incident.resolved_at = incident.resolved_at or now
+    incident.status = IncidentStatus.CLOSED
+
+    if follow_up_notes is not None:
+        incident.follow_up_notes = follow_up_notes
+    if ob_number is not None:
+        incident.ob_number = ob_number
+
+    await db.commit()
+    await db.refresh(incident)
+    return incident

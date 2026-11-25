@@ -31,6 +31,9 @@ class IncidentRead(IncidentBase):
     created_at: datetime
     updated_at: datetime
     resolved_at: datetime | None = None
+    closed_at: datetime | None = None
+    follow_up_notes: str | None = None
+    ob_number: str | None = None
 
 
 class IncidentStatusUpdate(BaseModel):
@@ -39,3 +42,8 @@ class IncidentStatusUpdate(BaseModel):
 
 class IncidentAssign(BaseModel):
     assigned_to_id: UUID
+
+
+class IncidentClose(BaseModel):
+    follow_up_notes: str | None = None
+    ob_number: str | None = None

@@ -12,6 +12,7 @@ from app.modules.incident.schemas import(
     IncidentCreate,
     IncidentRead,
     IncidentStatusUpdate,
+    IncidentClose
 )
 from app.modules.registry.models import User
 
@@ -85,3 +86,21 @@ async def update_status(
     current_user: User = Depends(require_admin),
 ):
     return await service.assign_incident(db, incident_id, assign_in.assigned_to_id)
+
+
+@router.patch(
+    "/incidents/{incident_id}/close",
+    response_model=IncidentRead,
+)
+async def close_incident_endpoint(
+    incident_id: UUID,
+    data: IncidentClose,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.close_incident(
+        db,
+        incident_id,
+        follow_up_notes=data.follow_up_notes,
+        ob_number=data.ob_number,
+    )

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import AlertType, AlertStatus, IncidentPriority
-from app.modules.alerts.models import Alert
+from app.modules.alerts.models import Alert, GuardShift
 from app.modules.incident.models import Incident
 
 
@@ -79,3 +79,82 @@ async def escalate_alert(db: AsyncSession, alert_id: UUID) -> Alert:
     await db.commit()
     db.expire_all()
     return await get_alert(db, alert_id)
+
+
+async def check_in_guard(
+    db: AsyncSession,
+    estate_id: UUID,
+    guard_user_id: UUID,
+) -> GuardShift:
+    # Prevent double check-in
+    result = await db.execute(
+        select(GuardShift).where(
+            GuardShift.guard_user_id == guard_user_id,
+            GuardShift.checked_out_at.is_(None),
+        )
+    )
+    if result.scalar_one_or_none():
+        raise HTTPException(
+            status_code=400,
+            detail="Guard already has an open shift. Check out first.",
+        )
+
+    shift = GuardShift(
+        estate_id=estate_id,
+        guard_user_id=guard_user_id,
+    )
+    db.add(shift)
+    await db.commit()
+    await db.refresh(shift)
+    return shift
+
+
+async def check_out_guard(
+    db: AsyncSession,
+    guard_user_id: UUID,
+) -> GuardShift:
+    result = await db.execute(
+        select(GuardShift).where(
+            GuardShift.guard_user_id == guard_user_id,
+            GuardShift.checked_out_at.is_(None),
+        )
+    )
+    shift = result.scalar_one_or_none()
+    if not shift:
+        raise HTTPException(status_code=400, detail="No open shift found for this guard")
+
+    shift.checked_out_at = datetime.utcnow()
+    await db.commit()
+    await db.refresh(shift)
+    return shift
+
+
+async def list_active_shifts(
+    db: AsyncSession,
+    estate_id: UUID | None = None,
+) -> list[GuardShift]:
+    query = select(GuardShift).where(GuardShift.checked_out_at.is_(None))
+    if estate_id:
+        query = query.where(GuardShift.estate_id == estate_id)
+    result = await db.execute(query.order_by(GuardShift.checked_in_at.desc()))
+    return list(result.scalars().all())
+
+
+async def tag_false_alarm(
+    db: AsyncSession,
+    alert_id: UUID,
+    tagged_by: UUID,
+) -> Alert:
+    result = await db.execute(select(Alert).where(Alert.id == alert_id))
+    alert = result.scalar_one_or_none()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+    if alert.false_alarm_tagged_at is not None:
+        raise HTTPException(status_code=400, detail="Alert already tagged as false alarm")
+
+    alert.false_alarm_tagged_at = datetime.utcnow()
+    alert.false_alarm_tagged_by = tagged_by
+    await db.commit()
+    await db.refresh(alert)
+    return alert
