@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.financial.schemas import FeeCalculationResult
 from app.modules.registry.models import Estate, House, HouseMembership, User, Zone, EstateBaseline
 from app.modules.registry.schemas import (
     EstateCreate,
@@ -271,6 +272,20 @@ async def get_active_baseline(db: AsyncSession, estate_id: UUID) -> EstateBaseli
     if not baseline:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, 
-            detail="No active baseline found for this estate"
+            detail="No active baseline found for this estate",
         )
     return baseline
+
+async def deactivate_zone(db: AsyncSession, zone_id: UUID) -> Zone:
+    result = await db.execute(select(Zone).where(Zone.id == zone_id))
+    zone = result.scalar_one_or_none()
+    if not zone:
+        raise HTTPException(status_code=404, detail="Zone not found")
+
+    if not zone.is_active:
+        raise HTTPException(status_code=400, detail="Zone is already inactive")
+
+    zone.is_active = False
+    await db.commit()
+    await db.refresh(zone)
+    return zone

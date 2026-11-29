@@ -10,6 +10,7 @@ from app.modules.financial import service
 from app.modules.financial.schemas import (
     ChargeCreate,
     ChargeRead,
+    FeeCalculationAutoRequest,
     PaymentCreate,
     PaymentRead,
     SuspenseCreate,
@@ -23,6 +24,10 @@ from app.modules.financial.schemas import (
     ReminderRunResult,
     FeeCalculationRequest,
     FeeCalculationResult,
+    FeeCalculationAutoRequest,
+    FeeInvoiceStatusUpdate,
+    FeeInvoiceCreate,
+    FeeInvoiceRead,
 )
 from app.modules.registry.models import User
 
@@ -234,3 +239,90 @@ async def calculate_fee(
     return await service.calculate_fee_against_baseline(
         db, estate_id, body.collection_amount
     )
+
+
+@router.post(
+    "/estates/{estate_id}/fee-calculation/auto",
+    response_model=FeeCalculationResult,
+)
+async def calculate_fee_auto(
+    estate_id: UUID,
+    body: FeeCalculationAutoRequest = FeeCalculationAutoRequest(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.calculate_fee_from_payments(
+        db,
+        estate_id,
+        period_start=body.period_start,
+        period_end=body.period_end,
+    )
+
+
+@router.post(
+    "/estates/{estate_id}/fee-invoices",
+    response_model=FeeInvoiceRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_fee_invoice(
+    estate_id: UUID,
+    data: FeeInvoiceCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_fee_invoice(
+        db, estate_id, data, created_by=current_user.id
+    )
+
+
+@router.get(
+    "/estates/{estate_id}/fee-invoices",
+    response_model=list[FeeInvoiceRead],
+)
+async def list_fee_invoices(
+    estate_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.list_fee_invoices(db, estate_id)
+
+
+@router.patch(
+    "/fee-invoices/{invoice_id}/status",
+    response_model=FeeInvoiceRead,
+)
+async def update_fee_invoice_status(
+    invoice_id: UUID,
+    data: FeeInvoiceStatusUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.update_fee_invoice_status(db, invoice_id, data.status)
+
+
+@router.post(
+    "/estates/{estate_id}/fee-invoices/auto",
+    response_model=FeeInvoiceRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_fee_invoice_auto(
+    estate_id: UUID,
+    body: FeeCalculationAutoRequest = FeeCalculationAutoRequest(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.create_fee_invoice_from_payments(
+        db,
+        estate_id,
+        period_start=body.period_start,
+        period_end=body.period_end,
+        created_by=current_user.id,
+    )
+
+
+@router.post("/charges/backfill-kra-split")
+async def backfill_kra_split(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.backfill_kra_split(db)

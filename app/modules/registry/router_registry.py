@@ -17,6 +17,7 @@ from app.modules.registry.schemas import (
     ZoneCreate,
     ZoneRead,
     HouseZoneAssign,
+    EstateFeeConfigUpdate,
     EstateBaselineCreate,
     EstateBaselineRead,
 )
@@ -171,3 +172,36 @@ async def get_active_baseline(
     current_user: User = Depends(get_current_user),
 ):
     return await service.get_active_baseline(db, estate_id)
+
+
+@router.patch(
+    "/estates/{estate_id}/fee-config",
+    response_model=EstateRead,
+)
+async def update_fee_config(
+    estate_id: UUID,
+    data: EstateFeeConfigUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    estate = await service.get_estate(db, estate_id) # or inline select
+    if data.fee_share_rate is not None:
+        estate.fee_share_rate = data.fee_share_rate
+    if data.fee_floor is not None:
+        estate.fee_floor = data.fee_floor
+    if data.fee_ceiling is not None:
+        estate.fee_ceiling = data.fee_ceiling
+    await db.commit()
+    await db.refresh(estate)
+    return estate
+
+@router.patch(
+    "/zones/{zone_id}/deactivate",
+    response_model=ZoneRead,
+)
+async def deactivate_zone(
+    zone_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    return await service.deactivate_zone(db, zone_id)

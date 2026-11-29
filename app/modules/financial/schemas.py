@@ -186,3 +186,39 @@ class FeeCalculationResult(BaseModel):
     floor_applied: Decimal
     ceiling_applied: Decimal | None = None
     note: str | None = None
+
+
+class FeeCalculationAutoRequest(BaseModel):
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+
+
+class FeeInvoiceCreate(BaseModel):
+    collection_amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    note: str | None = None
+
+
+class FeeInvoiceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    estate_id: UUID
+    baseline_id: UUID
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    baseline_amount: Decimal
+    collection_amount: Decimal
+    uplift: Decimal
+    share_rate: Decimal
+    calculated_fee: Decimal
+    status: str
+    note: str | None = None
+    created_by: UUID | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class FeeInvoiceStatusUpdate(BaseModel):
+    status: str  # issued | paid | cancelled

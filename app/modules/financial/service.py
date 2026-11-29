@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import ChargeStatus, SuspenseStatus, MpesaRequestStatus, PaymentMethod, HouseStatus
 from app.core.config import settings
-from app.modules.financial.models import Charge, Payment, SuspensePayment, MpesaStkRequest, ReminderLog
+from app.modules.financial.models import Charge, Payment, SuspensePayment, MpesaStkRequest, ReminderLog, FeeInvoice
 from app.modules.financial.mpesa_client import MpesaClient
 from app.modules.financial.schemas import (
     ChargeCreate,
@@ -27,6 +27,9 @@ from app.modules.financial.schemas import (
     StkPushCreate,
     FeeCalculationRequest,
     FeeCalculationResult,
+    FeeInvoiceCreate,
+    FeeInvoiceRead,
+    FeeInvoiceStatusUpdate,
 )
 from app.modules.registry.models import Estate, House, HouseMembership, User, EstateBaseline
 
@@ -775,3 +778,201 @@ async def calculate_fee_against_baseline(
         ceiling_applied=CEILING,
         note=baseline.note,
     )
+
+
+async def calculate_fee_against_baseline(
+        db : AsyncSession,
+        estate_id: UUID,
+        collection_amount: Decimal,
+) -> FeeCalculationResult:
+    # Estate + Active baseline
+    estate_result = await db.execute(select(Estate).where(Estate.id == estate_id))
+    estate = estate_result.scalar_one_or_none()
+    if not estate:
+        raise HTTPException(status_code=404, detail="Estate not found")
+
+    baseline_result = await db.execute(
+        select(EstateBaseline).where(
+            EstateBaseline.estate_id == estate_id,
+            EstateBaseline.is_active == True,
+        )
+    )
+    baseline = baseline_result.scalar_one_or_none()
+    if not baseline:
+        raise HTTPException(
+            status_code=404,
+            detail="No active baseline found for this estate. Freeze a baseline first.",
+        )
+
+    # Configurable with pilot defaults
+    share_rate = estate.fee_share_rate if estate.fee_share_rate is not None else Decimal("0.15")
+    floor = estate.fee_floor if estate.fee_floor is not None else Decimal("0.00")
+    ceiling = estate.fee_ceiling # can stay None
+
+    uplift = max(Decimal("0.00"), collection_amount - baseline.baseline_amount)
+    raw_fee = (uplift * share_rate).quantize(Decimal("0.01"))
+    fee = max(floor, raw_fee)
+    if ceiling is not None:
+        fee = min(fee, ceiling)
+
+    return FeeCalculationResult(
+        estate_id=estate.id,
+        baseline_id=baseline.id,
+        baseline_amount=baseline.baseline_amount,
+        denominator_count=baseline.denominator_count,
+        collection_amount=collection_amount,
+        uplift=uplift,
+        share_rate=share_rate,
+        calculated_fee=fee,
+        floor_applied=floor,
+        ceiling_applied=ceiling,
+        note=baseline.note
+    )
+
+
+async def calculate_fee_from_payments(
+    db: AsyncSession,
+    estate_id: UUID,
+    period_start: datetime | None = None,
+    period_end: datetime | None = None,
+) -> FeeCalculationResult:
+    # Sum Payments for the estate (optionally filltered by period)
+    query = select(func.coalesce(func.sum(Payment.amount), 0)).where(
+        Payment.estate_id == estate_id
+    )
+    if period_start is not None:
+        query = query.where(Payment.paid_at >= period_start)
+    if period_end is not None:
+        query = query.where(Payment.paid_at <= period_end)
+
+    result = await db.execute(query)
+    collection_amount = result.scalar_one()
+    # ensure decimal
+    collection_amount = Decimal(str(collection_amount))
+
+    return await calculate_fee_against_baseline(db, estate_id, collection_amount)
+
+
+async def create_fee_invoice(
+    db: AsyncSession,
+    estate_id: UUID,
+    data: FeeInvoiceCreate,
+    created_by: UUID | None = None,
+) -> FeeInvoice:
+    # Re-use the existing calculator
+    calc = await calculate_fee_against_baseline(
+        db, estate_id, data.collection_amount
+    )
+
+    invoice = FeeInvoice(
+        estate_id=estate_id,
+        baseline_id=calc.baseline_id,
+        period_start=data.period_start,
+        period_end=data.period_end,
+        baseline_amount=calc.baseline_amount,
+        collection_amount=calc.collection_amount,
+        uplift=calc.uplift,
+        share_rate=calc.share_rate,
+        calculated_fee=calc.calculated_fee,
+        status="draft",
+        note=data.note or calc.note,
+        created_by=created_by,
+    )
+    db.add(invoice)
+    await db.commit()
+    await db.refresh(invoice)
+    return invoice
+
+
+async def list_fee_invoices(
+    db: AsyncSession,
+    estate_id: UUID,
+) -> list[FeeInvoice]:
+    result = await db.execute(
+        select(FeeInvoice)
+        .where(FeeInvoice.estate_id == estate_id)
+        .order_by(FeeInvoice.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def update_fee_invoice_status(
+    db: AsyncSession,
+    invoice_id: UUID,
+    new_status: str,
+) -> FeeInvoice:
+    allowed = {"draft", "issued", "paid", "cancelled"}
+    if new_status not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Status must be one of {allowed}",
+        )
+
+    result = await db.execute(select(FeeInvoice).where(FeeInvoice.id == invoice_id))
+    invoice = result.scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Fee invoice not found")
+
+    invoice.status = new_status
+    await db.commit()
+    await db.refresh(invoice)
+    return invoice
+
+
+async def create_fee_invoice_from_payments(
+    db: AsyncSession,
+    estate_id: UUID,
+    period_start: datetime | None = None,
+    period_end: datetime | None = None,
+    created_by: UUID | None = None,
+    note: str | None = None,
+) -> FeeInvoice:
+    # 1. Sum payments for the period
+    query = select(func.coalesce(func.sum(Payment.amount), 0)).where(
+        Payment.estate_id == estate_id
+    )
+    if period_start is not None:
+        query = query.where(Payment.paid_at >= period_start)
+    if period_end is not None:
+        query = query.where(Payment.paid_at <= period_end)
+
+    result = await db.execute(query)
+    collection_amount = Decimal(str(result.scalar_one()))
+
+    if collection_amount <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="No payments found for the given period. Cannot create fee invoice.",
+        )
+
+    # 2. Create the invoice using the existing
+    data = FeeInvoiceCreate(
+        collection_amount=collection_amount,
+        period_start=period_start,
+        period_end=period_end,
+        note=note or "Auto-generate from payments",
+    )
+    return await create_fee_invoice(db, estate_id, data, created_by=created_by)
+
+
+async def backfill_kra_split(db: AsyncSession) -> dict:
+    """One-off backfill for charges that still hve kra_amount = 0 and local_amount = 0."""
+    result = await db.execute(
+        select(Charge).where(
+            Charge.kra_amount == 0,
+            Charge.local_amount == 0,
+        )
+    )
+    charges = result.scalars().all()
+
+    updated = 0
+    for charge in charges:
+        kra = min(Decimal("50.00"), charge.amount)
+        local = charge.amount - kra
+        charge.kra_amount = kra
+        charge.local_amount = local
+        updated += 1
+
+    await db.commit()
+    return {"updated": updated, "message": f"Back-filled {updated} charges"}
+    

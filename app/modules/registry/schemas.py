@@ -42,7 +42,7 @@ class EstateBase(BaseModel):
     name: str
     slug: str
     paybill_shortcode: str | None = None
-
+    
 
 class EstateCreate(EstateBase):
     pass
@@ -54,6 +54,16 @@ class EstateRead(EstateBase):
     id: UUID
     is_active: bool
     created_at: datetime
+    fee_share_rate: Decimal | None = None
+    fee_floor: Decimal | None = None
+    fee_ceiling: Decimal | None = None
+
+
+
+class EstateFeeConfigUpdate(BaseModel):
+    fee_share_rate: Decimal | None = None
+    fee_floor: Decimal | None = None
+    fee_ceiling: Decimal | None = None
 
 
 # ------- House -----

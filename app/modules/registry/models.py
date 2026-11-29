@@ -18,6 +18,9 @@ class Estate(Base):
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     paybill_shortcode: Mapped[str | None] = mapped_column(String(20), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    fee_share_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    fee_floor: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    fee_ceiling: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow
